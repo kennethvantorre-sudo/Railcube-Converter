@@ -194,7 +194,7 @@ with st.sidebar:
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
   st.caption(
-      "Operationele Tool v7.2 - RTB Import, DFDS Volvo & Train Charter (Eurosilo)"
+      "Operationele Tool v7.3 - RTB Import, DFDS (VOL + LEEG) & Train Charter"
   )
 
 # --- DE HERMES HEADERS (Centraal voor alle RTB Import motoren) ---
@@ -881,15 +881,51 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
     return pd.DataFrame()
 
 
-# --- MOTOR 7: EIGEN DFDS (VOLVO) EXPORTLIJST MET KLEUREN & LOGO (RAILCUBE-VEILIG) ---
+# --- MOTOR 7: EIGEN DFDS (VOLVO) EXPORTLIJST (ONAFHANKELIJK VAN BESTANDSNAAM + VOL/LEEG) ---
+def _bepaal_dfds_groep(fname_up: str, df_in: pd.DataFrame) -> str:
+  """Bepaalt op basis van bestandsnaam én inhoud of een bestand bij VS of VV hoort."""
+  if re.search(r"\bVS\b", fname_up) or "VS" in fname_up:
+    return "VS"
+  if re.search(r"\bVV\b", fname_up) or "VV" in fname_up:
+    return "VV"
+  if not df_in.empty and "Container Type" in df_in.columns:
+    types_up = " ".join(df_in["Container Type"].dropna().astype(str)).upper()
+    if "EMPTY" in types_up:
+      return "VV"
+  return "VV"
+
+
+def _bepaal_dfds_ladingstaat(fname_up: str, df_in: pd.DataFrame) -> str:
+  """Bepaalt of het bestand VOL/LADEN of LEEG/EMPTY betreft."""
+  if any(k in fname_up for k in ["LEEG", "EMPTY", "NIET LADEN", "UNLOADED"]):
+    return "LEEG"
+  if any(k in fname_up for k in ["VOL", "FULL", "LADEN", "LOADED"]):
+    return "VOL"
+  if not df_in.empty:
+    nhm_vals = (
+        " ".join(df_in["NHM Code"].dropna().astype(str))
+        if "NHM Code" in df_in.columns
+        else ""
+    )
+    tare_sum = (
+        pd.to_numeric(df_in["Container Tare Weight"], errors="coerce")
+        .fillna(0)
+        .sum()
+        if "Container Tare Weight" in df_in.columns
+        else 0
+    )
+    if tare_sum == 0 and nhm_vals.startswith("9922"):
+      return "LEEG"
+  return "VOL"
+
+
 def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
   try:
     if not uploaded_files:
       return pd.DataFrame(), 0, None, 0, 0, ""
 
-    vs_dfs = []
-    vv_dfs = []
-    other_dfs = []
+    vs_items = []
+    vv_items = []
     gezien_bestanden = set()
     dfds_logo_stream = None
     gevonden_datum = ""
@@ -903,9 +939,14 @@ def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
       gezien_bestanden.add(fname)
 
       if not gevonden_datum:
-        m_date = re.search(r"(\d{2}-\d{2}-\d{4})", fname)
+        m_date = re.search(r"(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{4})", fname)
         if m_date:
-          gevonden_datum = m_date.group(1)
+          raw_d = m_date.group(1)
+          if re.match(r"^\d{4}-\d{2}-\d{2}$", raw_d):
+            parts = raw_d.split("-")
+            gevonden_datum = f"{parts[2]}-{parts[1]}-{parts[0]}"
+          else:
+            gevonden_datum = raw_d
 
       if fname_up.endswith(".PDF"):
         dfds_logo_stream = extraheer_dfds_logo_uit_pdf(f_obj)
@@ -916,91 +957,83 @@ def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
       df = xl.parse(sheet_name=xl.sheet_names[0], dtype=str)
       df.columns = [str(c).strip() for c in df.columns]
 
-      if re.search(r"\bVS\b", fname_up):
-        vs_dfs.append(df)
-      elif re.search(r"\bVV\b", fname_up):
-        vv_dfs.append(df)
-      else:
-        other_dfs.append(df)
-
-    def opschonen_container_df(df_in, groep_label):
-      if df_in.empty:
-        return pd.DataFrame()
-      wagon_col = next(
-          (c for c in df_in.columns if "WAGON" in c.upper()), None
-      )
+      wagon_col = next((c for c in df.columns if "WAGON" in c.upper()), None)
       if not wagon_col:
-        return pd.DataFrame()
+        continue
 
-      df_c = df_in.copy()
-      df_c[wagon_col] = (
-          df_c[wagon_col]
+      df_c = df.copy()
+      if wagon_col != "Wagon Number":
+        df_c["Wagon Number"] = df_c[wagon_col]
+
+      df_c["Wagon Number"] = (
+          df_c["Wagon Number"]
           .fillna("")
           .astype(str)
           .apply(lambda x: re.sub(r"\D", "", x.split(".")[0]))
       )
-      df_c = df_c[df_c[wagon_col].str.len() == 12].copy()
+      df_c = df_c[df_c["Wagon Number"].str.len() == 12].copy()
 
-      if "Container Number" in df_c.columns:
-        df_c = df_c.drop_duplicates(
-            subset=[wagon_col, "Container Number"]
-        ).copy()
-      df_c["Groep"] = groep_label
-      return df_c
+      if df_c.empty:
+        continue
 
-    df_vs = opschonen_container_df(
-        pd.concat(vs_dfs, ignore_index=True) if vs_dfs else pd.DataFrame(),
-        "VS",
+      groep = _bepaal_dfds_groep(fname_up, df_c)
+      staat = _bepaal_dfds_ladingstaat(fname_up, df_c)
+      df_c["Groep"] = groep
+      df_c["Staat"] = staat
+
+      prio = 0 if staat == "VOL" else 1
+      if groep == "VS":
+        vs_items.append((prio, fname, df_c))
+      else:
+        vv_items.append((prio, fname, df_c))
+
+    vs_items.sort(key=lambda x: (x[0], x[1]))
+    vv_items.sort(key=lambda x: (x[0], x[1]))
+
+    def samenvoegen_groep(items_list):
+      if not items_list:
+        return pd.DataFrame()
+      merged = pd.concat([x[2] for x in items_list], ignore_index=True)
+      if "Container Number" in merged.columns:
+        has_cont = merged["Container Number"].fillna("").str.strip() != ""
+        df_with_cont = merged[has_cont].drop_duplicates(
+            subset=["Wagon Number", "Container Number"]
+        )
+        df_no_cont = merged[~has_cont].drop_duplicates(
+            subset=["Wagon Number", "Staat"]
+        )
+        merged = pd.concat([df_with_cont, df_no_cont], ignore_index=True)
+      else:
+        merged = merged.drop_duplicates()
+      return merged
+
+    df_vs = samenvoegen_groep(vs_items)
+    df_vv = samenvoegen_groep(vv_items)
+
+    if df_vs.empty and df_vv.empty:
+      return pd.DataFrame(), 0, dfds_logo_stream, 0, 0, gevonden_datum
+
+    vv_wagons_ordered = (
+        list(dict.fromkeys(df_vv["Wagon Number"].tolist()))
+        if not df_vv.empty
+        else []
     )
-    df_vv = opschonen_container_df(
-        pd.concat(vv_dfs, ignore_index=True) if vv_dfs else pd.DataFrame(),
-        "VV",
+    spoor1_vv_set = set(vv_wagons_ordered[:11])
+    spoor2_vv_set = set(vv_wagons_ordered[11:])
+
+    df_vv_spoor1 = (
+        df_vv[df_vv["Wagon Number"].isin(spoor1_vv_set)]
+        if not df_vv.empty
+        else pd.DataFrame()
     )
-    df_other = opschonen_container_df(
-        pd.concat(other_dfs, ignore_index=True) if other_dfs else pd.DataFrame(),
-        "VV",
+    df_vv_spoor2 = (
+        df_vv[df_vv["Wagon Number"].isin(spoor2_vv_set)]
+        if not df_vv.empty
+        else pd.DataFrame()
     )
 
-    if not df_vs.empty or not df_vv.empty:
-      vv_wagons_ordered = (
-          list(dict.fromkeys(df_vv["Wagon Number"].tolist()))
-          if not df_vv.empty
-          else []
-      )
-      spoor1_vv_set = set(vv_wagons_ordered[:11])
-      spoor2_vv_set = set(vv_wagons_ordered[11:])
-
-      df_vv_spoor1 = (
-          df_vv[df_vv["Wagon Number"].isin(spoor1_vv_set)]
-          if not df_vv.empty
-          else pd.DataFrame()
-      )
-      df_vv_spoor2 = (
-          df_vv[df_vv["Wagon Number"].isin(spoor2_vv_set)]
-          if not df_vv.empty
-          else pd.DataFrame()
-      )
-
-      df_spoor1 = pd.concat([df_vs, df_vv_spoor1], ignore_index=True)
-      df_spoor2 = df_vv_spoor2.copy()
-    else:
-      other_wagons_ordered = (
-          list(dict.fromkeys(df_other["Wagon Number"].tolist()))
-          if not df_other.empty
-          else []
-      )
-      spoor1_set = set(other_wagons_ordered[:15])
-      spoor2_set = set(other_wagons_ordered[15:])
-      df_spoor1 = (
-          df_other[df_other["Wagon Number"].isin(spoor1_set)]
-          if not df_other.empty
-          else pd.DataFrame()
-      )
-      df_spoor2 = (
-          df_other[df_other["Wagon Number"].isin(spoor2_set)]
-          if not df_other.empty
-          else pd.DataFrame()
-      )
+    df_spoor1 = pd.concat([df_vs, df_vv_spoor1], ignore_index=True)
+    df_spoor2 = df_vv_spoor2.copy()
 
     if not df_spoor1.empty:
       df_spoor1["Spoor"] = "Spoor 1"
@@ -1011,9 +1044,6 @@ def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
       df_combined = pd.concat([df_spoor2, df_spoor1], ignore_index=True)
     else:
       df_combined = pd.concat([df_spoor1, df_spoor2], ignore_index=True)
-
-    if df_combined.empty:
-      return pd.DataFrame(), 0, dfds_logo_stream, 0, 0, gevonden_datum
 
     rows = []
     wagon_seq_map = {}
@@ -1049,14 +1079,25 @@ def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
           if pd.notna(row.get("Container Type Code"))
           else ""
       )
-      iso_type = map_container_iso_type(cont_type_raw, cont_code_raw)
+      iso_type = (
+          map_container_iso_type(cont_type_raw, cont_code_raw)
+          if (cont_type_raw or cont_code_raw)
+          else ""
+      )
 
       tare_kg = int(round(safe_float(row.get("Container Tare Weight", 0))))
       net_kg = int(round(safe_float(row.get("Net Weight", 0))))
+      # Wagens met containers krijgen het containergewicht; kale wagens zonder containers blijven op 0 kg (Empty/Unloaded in RailCube)
       gross_kg = tare_kg + net_kg
 
-      is_empty = ("EMPTY" in cont_type_raw.upper()) or (net_kg == 0)
-      fe_status = "Empty" if is_empty else "Full"
+      staat_val = str(row.get("Staat", "")).strip().upper()
+      if staat_val == "LEEG" and not cont_nr:
+        fe_status = "Empty"
+        desc_out = cont_type_raw if cont_type_raw else "NIET LADEN (LEEG)"
+      else:
+        is_empty = ("EMPTY" in cont_type_raw.upper()) or (net_kg == 0)
+        fe_status = "Empty" if is_empty else "Full"
+        desc_out = cont_type_raw
 
       nhm_raw = (
           str(row.get("NHM Code", "")).split(".")[0].strip()
@@ -1076,7 +1117,7 @@ def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
           "Container Pos": pos,
           "Container Number": cont_nr,
           "Container Type": iso_type,
-          "Container Description": cont_type_raw,
+          "Container Description": desc_out,
           "Status": fe_status,
           "Container Tare (kg)": tare_kg,
           "Net Weight (kg)": net_kg,
@@ -1310,7 +1351,7 @@ def maak_eigen_dfds_excel(
   ws["M2"].fill = fill_meta_lbl
   ws["P2"] = n_containers
   ws["P2"].font = font_bold
-  ws["Q2"] = "3 per wagon"
+  ws["Q2"] = "Inclusief VOL & LEEG"
   ws["Q2"].font = font_reg
 
   ws["M3"] = "Brutogewicht (kg):"
@@ -1497,9 +1538,9 @@ with col_main:
         ],
         horizontal=True,
     )
-    st.write("### 📂 Stap 2: Upload de 2 DFDS Excels + de PDF")
+    st.write("### 📂 Stap 2: Upload de DFDS Excels (VOL & LEEG) + de PDF")
     upped_dfds_files = st.file_uploader(
-        "Sleep de VS Excel, VV Excel en de DFDS PDF tegelijk in dit vak",
+        "Sleep alle VS/VV Excels (VOL en/of LEEG) en de PDF tegelijk in dit vak",
         type=["xlsx", "xls", "pdf"],
         accept_multiple_files=True,
     )
@@ -1574,7 +1615,7 @@ if heeft_upload:
       logo_tag = " + DFDS-logo ingevoegd" if dfds_logo_stream else ""
       st.success(
           f"✅ Succes! **{aantal_dfds_wagens} wagens** (Spoor 1: {n_spoor1} |"
-          f" Spoor 2: {n_spoor2}) met **{len(df)} containers**{logo_tag}"
+          f" Spoor 2: {n_spoor2}) met **{len(df)} regels**{logo_tag}"
           " klaargezet (VS = pastel oranje, VV = pastel groen)."
       )
     else:
