@@ -194,7 +194,7 @@ with st.sidebar:
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
   st.caption(
-      "Operationele Tool v7.3 - RTB Import, DFDS (VOL + LEEG) & Train Charter"
+      "Operationele Tool v7.4 - RTB Import, DFDS, Train Charter & IVAREM"
   )
 
 # --- DE HERMES HEADERS (Centraal voor alle RTB Import motoren) ---
@@ -883,7 +883,6 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
 
 # --- MOTOR 7: EIGEN DFDS (VOLVO) EXPORTLIJST (ONAFHANKELIJK VAN BESTANDSNAAM + VOL/LEEG) ---
 def _bepaal_dfds_groep(fname_up: str, df_in: pd.DataFrame) -> str:
-  """Bepaalt op basis van bestandsnaam én inhoud of een bestand bij VS of VV hoort."""
   if re.search(r"\bVS\b", fname_up) or "VS" in fname_up:
     return "VS"
   if re.search(r"\bVV\b", fname_up) or "VV" in fname_up:
@@ -896,7 +895,6 @@ def _bepaal_dfds_groep(fname_up: str, df_in: pd.DataFrame) -> str:
 
 
 def _bepaal_dfds_ladingstaat(fname_up: str, df_in: pd.DataFrame) -> str:
-  """Bepaalt of het bestand VOL/LADEN of LEEG/EMPTY betreft."""
   if any(k in fname_up for k in ["LEEG", "EMPTY", "NIET LADEN", "UNLOADED"]):
     return "LEEG"
   if any(k in fname_up for k in ["VOL", "FULL", "LADEN", "LOADED"]):
@@ -1087,7 +1085,6 @@ def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
 
       tare_kg = int(round(safe_float(row.get("Container Tare Weight", 0))))
       net_kg = int(round(safe_float(row.get("Net Weight", 0))))
-      # Wagens met containers krijgen het containergewicht; kale wagens zonder containers blijven op 0 kg (Empty/Unloaded in RailCube)
       gross_kg = tare_kg + net_kg
 
       staat_val = str(row.get("Staat", "")).strip().upper()
@@ -1234,6 +1231,137 @@ def train_charter_pdf_naar_railcube(pdf_file):
         headers[14]: w["RemP"],
     })
   return pd.DataFrame(rows, columns=headers).fillna("")
+
+
+# --- MOTOR 9: IVAREM WEEGBONNEN PDF -> STANDAARD RTB IMPORT EXCEL ---
+def _ocr_ivarem_page_fallback(pdf_bytes: bytes, page_index: int) -> str:
+  """Fallback OCR voor ingescande IVAREM weegbonpagina's indien PyPDF2 weinig tekst vindt."""
+  try:
+    import pytesseract
+    import pypdfium2
+
+    doc = pypdfium2.PdfDocument(pdf_bytes)
+    bmp = doc[page_index].render(scale=2.5)
+    img = bmp.to_pil()
+    return pytesseract.image_to_string(img, lang="nld+eng") or ""
+  except Exception:
+    return ""
+
+
+def ivarem_pdf_naar_railcube(pdf_file):
+  """Leest IVAREM weegbonnen (Weging 1 = vrachtwagen+lege container, Weging 2 = vrachtwagen+container, Netto = afvalgewicht) en telt per wagon op in ton."""
+  try:
+    pdf_file.seek(0)
+    pdf_bytes = pdf_file.read()
+    reader = PyPDF2.PdfReader(BytesIO(pdf_bytes))
+
+    wagon_order = []
+    wagon_netto_kg = {}
+    wagon_w2_kg = {}
+    wagon_bons = {}
+    waarschuwingen = []
+
+    for p_idx, page in enumerate(reader.pages):
+      txt = page.extract_text() or ""
+      # Controleer of dit een weegbonpagina is; zo nodig OCR gebruiken
+      if ("WEEGING" not in txt.upper() and "VOERTUIGNR" not in txt.upper() and "NETTO" not in txt.upper()):
+        txt = _ocr_ivarem_page_fallback(pdf_bytes, p_idx)
+
+      txt_clean = (
+          txt.replace("\xa0", " ")
+          .replace("–", "-")
+          .replace("—", "-")
+      )
+      txt_up = txt_clean.upper()
+
+      # Alleen pagina's verwerken die een weegbon / voertuignummer / weging bevatten
+      if not any(k in txt_up for k in ["WEEGING", "VOERTUIGNR", "BONNUMMER", "NETTO"]):
+        continue
+
+      # Zoek 12-cijferig wagonnummer (bij voorkeur na Voertuignr, anders eerste 12 cijfers)
+      m_voertuig = re.search(
+          r"(?:VOERTUIG\s*NR\.?|WAGON\s*NR\.?|WAGEN\s*NR\.?)\s*:?\s*([0-9\s\.\-]{12,18})",
+          txt_up,
+      )
+      w_nr = ""
+      if m_voertuig:
+        cand = re.sub(r"\D", "", m_voertuig.group(1))
+        if len(cand) >= 12:
+          w_nr = cand[:12]
+      if not w_nr:
+        all_12 = re.findall(r"(?<!\d)(\d{12})(?!\d)", re.sub(r"\s+", "", txt_up))
+        if all_12:
+          w_nr = all_12[0]
+
+      if len(w_nr) != 12:
+        continue
+
+      if not is_geldig_uic_nummer(w_nr):
+        waarschuwingen.append(
+            f"Pagina {p_idx + 1}: wagonnummer `{w_nr}` wijkt af van de UIC Luhn-controle."
+        )
+
+      m_bon = re.search(r"BONNUMMER\s*:?\s*(\d+)", txt_up)
+      bon_nr = m_bon.group(1) if m_bon else f"P{p_idx + 1}"
+
+      m_cont = re.search(r"CONTAINER\s*:?\s*([A-Z0-9\-]+)", txt_up)
+      cont_nr = m_cont.group(1) if m_cont else ""
+
+      # Lees Weging 1, Weging 2 en Netto (inclusief OCR-gevallen waar '0' als 'O' of '1' als 'l' is gelezen)
+      m_w1 = re.search(r"WEGING\s*[1L]\s*:?\s*([0-9O]+)\s*KG", txt_up)
+      m_w2 = re.search(r"WEGING\s*2\s*:?\s*([0-9O]+)\s*KG", txt_up)
+      m_net = re.search(r"NETTO\s*:?\s*([0-9O]+)\s*KG", txt_up)
+
+      def _parse_kg_token(tok):
+        if not tok:
+          return None
+        s = tok.replace("O", "0")
+        return int(s) if s.isdigit() else None
+
+      w1_kg = _parse_kg_token(m_w1.group(1)) if m_w1 else None
+      w2_kg = _parse_kg_token(m_w2.group(1)) if m_w2 else None
+      net_kg = _parse_kg_token(m_net.group(1)) if m_net else None
+
+      if net_kg is None:
+        if w1_kg is not None and w2_kg is not None:
+          net_kg = max(0, w2_kg - w1_kg)
+        else:
+          net_kg = 0
+
+      if w_nr not in wagon_order:
+        wagon_order.append(w_nr)
+        wagon_netto_kg[w_nr] = 0
+        wagon_w2_kg[w_nr] = 0
+        wagon_bons[w_nr] = []
+
+      wagon_netto_kg[w_nr] += int(net_kg)
+      if w2_kg is not None:
+        wagon_w2_kg[w_nr] += int(w2_kg)
+      wagon_bons[w_nr].append(f"{cont_nr or bon_nr}({net_kg}kg)")
+
+    if waarschuwingen:
+      st.warning(
+          "⚠️ **Aandachtspunt bij IVAREM wagonnummers:**\n\n"
+          + "\n".join(f"- {w}" for w in waarschuwingen)
+      )
+
+    if not wagon_order:
+      return pd.DataFrame()
+
+    rows = []
+    for idx_w, w_nr in enumerate(wagon_order, start=1):
+      net_ton = round(wagon_netto_kg[w_nr] / 1000.0, 3)
+      rows.append({
+          headers[0]: "Wagon",
+          headers[1]: idx_w,
+          headers[3]: w_nr,
+          headers[4]: net_ton,
+      })
+
+    return pd.DataFrame(rows, columns=headers).fillna("")
+  except Exception as e:
+    st.error(f"Fout bij verwerking IVAREM weegbonnen: {e}")
+    return pd.DataFrame()
 
 
 def maak_eigen_dfds_excel(
@@ -1511,6 +1639,7 @@ with col_main:
           "Strabag (Excel)",
           "DFDS (Volvo)",
           "Train Charter (Eurosilo)",
+          "IVAREM",
       ],
   )
 
@@ -1527,6 +1656,14 @@ with col_main:
         horizontal=True,
     )
     un_keuze = gekozen_optie.split(" ")[1]
+
+  if keuze_bron == "IVAREM":
+    st.caption(
+        "💡 IVAREM weegbonnen: *Weging 1* = vrachtwagen + lege container,"
+        " *Weging 2* = vrachtwagen + container, *Netto* = afvalgewicht."
+        " De tool telt het nettogewicht per wagon op en zet dit in ton voor"
+        " *RTB Import*."
+    )
 
   if keuze_bron == "DFDS (Volvo)":
     st.write("### 🚂 Stap 1b: Kies het type afhaling")
@@ -1600,6 +1737,8 @@ if heeft_upload:
     df = strabag_excel_naar_railcube(upped)
   elif keuze_bron == "Train Charter (Eurosilo)":
     df = train_charter_pdf_naar_railcube(upped)
+  elif keuze_bron == "IVAREM":
+    df = ivarem_pdf_naar_railcube(upped)
   elif keuze_bron == "DFDS (Volvo)":
     (
         df,
@@ -1670,3 +1809,4 @@ if heeft_upload:
     st.error(
         f"❌ Geen geldige wagengegevens gevonden. Controleer of je een geldig ingevuld **{keuze_bron}** bestand hebt geüpload."
     )
+```[cite: 61, 63, 65, 67, 69, 79]
