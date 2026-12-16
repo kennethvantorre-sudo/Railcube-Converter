@@ -1237,8 +1237,8 @@ def train_charter_pdf_naar_railcube(pdf_file):
 def _ocr_ivarem_page_fallback(pdf_bytes: bytes, page_index: int) -> str:
   """Fallback OCR voor ingescande IVAREM weegbonpagina's indien PyPDF2 weinig tekst vindt."""
   try:
-    import pytesseract
     import pypdfium2
+    import pytesseract
 
     doc = pypdfium2.PdfDocument(pdf_bytes)
     bmp = doc[page_index].render(scale=2.5)
@@ -1263,22 +1263,21 @@ def ivarem_pdf_naar_railcube(pdf_file):
 
     for p_idx, page in enumerate(reader.pages):
       txt = page.extract_text() or ""
-      # Controleer of dit een weegbonpagina is; zo nodig OCR gebruiken
-      if ("WEEGING" not in txt.upper() and "VOERTUIGNR" not in txt.upper() and "NETTO" not in txt.upper()):
+      if (
+          "WEEGING" not in txt.upper()
+          and "VOERTUIGNR" not in txt.upper()
+          and "NETTO" not in txt.upper()
+      ):
         txt = _ocr_ivarem_page_fallback(pdf_bytes, p_idx)
 
-      txt_clean = (
-          txt.replace("\xa0", " ")
-          .replace("–", "-")
-          .replace("—", "-")
-      )
+      txt_clean = txt.replace("\xa0", " ").replace("–", "-").replace("—", "-")
       txt_up = txt_clean.upper()
 
-      # Alleen pagina's verwerken die een weegbon / voertuignummer / weging bevatten
-      if not any(k in txt_up for k in ["WEEGING", "VOERTUIGNR", "BONNUMMER", "NETTO"]):
+      if not any(
+          k in txt_up for k in ["WEEGING", "VOERTUIGNR", "BONNUMMER", "NETTO"]
+      ):
         continue
 
-      # Zoek 12-cijferig wagonnummer (bij voorkeur na Voertuignr, anders eerste 12 cijfers)
       m_voertuig = re.search(
           r"(?:VOERTUIG\s*NR\.?|WAGON\s*NR\.?|WAGEN\s*NR\.?)\s*:?\s*([0-9\s\.\-]{12,18})",
           txt_up,
@@ -1307,7 +1306,6 @@ def ivarem_pdf_naar_railcube(pdf_file):
       m_cont = re.search(r"CONTAINER\s*:?\s*([A-Z0-9\-]+)", txt_up)
       cont_nr = m_cont.group(1) if m_cont else ""
 
-      # Lees Weging 1, Weging 2 en Netto (inclusief OCR-gevallen waar '0' als 'O' of '1' als 'l' is gelezen)
       m_w1 = re.search(r"WEGING\s*[1L]\s*:?\s*([0-9O]+)\s*KG", txt_up)
       m_w2 = re.search(r"WEGING\s*2\s*:?\s*([0-9O]+)\s*KG", txt_up)
       m_net = re.search(r"NETTO\s*:?\s*([0-9O]+)\s*KG", txt_up)
@@ -1809,4 +1807,3 @@ if heeft_upload:
     st.error(
         f"❌ Geen geldige wagengegevens gevonden. Controleer of je een geldig ingevuld **{keuze_bron}** bestand hebt geüpload."
     )
-```[cite: 61, 63, 65, 67, 69, 79]
