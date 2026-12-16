@@ -174,7 +174,7 @@ with st.sidebar:
   st.write("3. **Controleer** (en bewerk evt.) de tabel.")
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
-  st.caption("Operationele Tool v7.5 - Alle bronnen incl. IVAREM")
+  st.caption("Operationele Tool v7.6 - Apart IVAREM formaat (Wagons & Containers)")
 
 headers = [
     "Type\nType\nType",
@@ -1167,23 +1167,30 @@ def train_charter_pdf_naar_railcube(pdf_file):
   return pd.DataFrame(rows, columns=headers).fillna("")
 
 
-def ivarem_pdf_naar_railcube(pdf_file):
-  """Leest IVAREM weegbonnen uit de PDF en telt Netto (in kg -> ton) op per wagonnummer."""
+def ivarem_pdf_naar_apart_formaat(pdf_file):
+  """Leest IVAREM weegbonnen uit en levert aparte tabellen per container én per wagon."""
+  container_rows = []
   wagon_volgorde = []
-  wagon_netto_kg = {}
+  wagon_stats = {}
+
+  def _lees_kg(patroon, tekst):
+    m = re.search(patroon, tekst, re.IGNORECASE)
+    if not m:
+      return None
+    s = m.group(1).replace("O", "0").replace("o", "0")
+    return int(s) if s.isdigit() else None
 
   try:
     pdf_file.seek(0)
     reader = PyPDF2.PdfReader(pdf_file)
 
+    volg = 1
     for page in reader.pages:
       tekst = (page.extract_text() or "").replace("\xa0", " ").strip()
       if not tekst:
         continue
 
-      m_wagon = re.search(
-          r"Voertuignr\s*:?\s*(\d{12})", tekst, re.IGNORECASE
-      )
+      m_wagon = re.search(r"Voertuignr\s*:?\s*(\d{12})", tekst, re.IGNORECASE)
       if m_wagon:
         wagon_nr = m_wagon.group(1)
       else:
@@ -1193,49 +1200,108 @@ def ivarem_pdf_naar_railcube(pdf_file):
       if len(wagon_nr) != 12:
         continue
 
-      netto_kg = 0
-      m_netto = re.search(
-          r"\bNetto\s*:?\s*([0-9O]+)\s*kg\b", tekst, re.IGNORECASE
-      )
-      if m_netto:
-        s_net = m_netto.group(1).replace("O", "0").replace("o", "0")
-        if s_net.isdigit():
-          netto_kg = int(s_net)
-      else:
-        m_w1 = re.search(
-            r"\bWeging\s*[1l]\s*:?\s*([0-9O]+)\s*kg\b", tekst, re.IGNORECASE
-        )
-        m_w2 = re.search(
-            r"\bWeging\s*2\s*:?\s*([0-9O]+)\s*kg\b", tekst, re.IGNORECASE
-        )
-        if m_w1 and m_w2:
-          s1 = m_w1.group(1).replace("O", "0").replace("o", "0")
-          s2 = m_w2.group(1).replace("O", "0").replace("o", "0")
-          if s1.isdigit() and s2.isdigit():
-            netto_kg = max(0, int(s2) - int(s1))
+      m_bon = re.search(r"Bonnummer\s*:?\s*(\d+)", tekst, re.IGNORECASE)
+      bon_nr = m_bon.group(1) if m_bon else ""
 
-      if wagon_nr not in wagon_netto_kg:
+      m_cont = re.search(r"Container\s*:?\s*(\S+)", tekst, re.IGNORECASE)
+      cont_nr = m_cont.group(1) if m_cont else ""
+
+      m_prod = re.search(r"Product\s*:?\s*\d+\s+(.+)", tekst, re.IGNORECASE)
+      product = m_prod.group(1).strip() if m_prod else "HUISVUIL"
+
+      w1_kg = _lees_kg(r"\bWeging\s*[1l]\s*:?\s*([0-9O]+)\s*kg\b", tekst)
+      w2_kg = _lees_kg(r"\bWeging\s*2\s*:?\s*([0-9O]+)\s*kg\b", tekst)
+      net_kg = _lees_kg(r"\bNetto\s*:?\s*([0-9O]+)\s*kg\b", tekst)
+
+      if net_kg is None:
+        net_kg = (
+            max(0, (w2_kg or 0) - (w1_kg or 0))
+            if (w1_kg is not None and w2_kg is not None)
+            else 0
+        )
+
+      container_rows.append({
+          "Volgorde": volg,
+          "Wagonnummer": wagon_nr,
+          "Container": cont_nr,
+          "Bonnummer": bon_nr,
+          "Product": product,
+          "Weging 1 (kg)": w1_kg if w1_kg is not None else 0,
+          "Weging 2 (kg)": w2_kg if w2_kg is not None else 0,
+          "Netto (kg)": net_kg,
+          "Netto (ton)": round(net_kg / 1000.0, 3),
+      })
+      volg += 1
+
+      if wagon_nr not in wagon_stats:
         wagon_volgorde.append(wagon_nr)
-        wagon_netto_kg[wagon_nr] = 0
-      wagon_netto_kg[wagon_nr] += netto_kg
+        wagon_stats[wagon_nr] = {
+            "aantal_containers": 0,
+            "containers": [],
+            "netto_kg": 0,
+        }
+      wagon_stats[wagon_nr]["aantal_containers"] += 1
+      if cont_nr:
+        wagon_stats[wagon_nr]["containers"].append(cont_nr)
+      wagon_stats[wagon_nr]["netto_kg"] += net_kg
 
   except Exception as e:
     st.error(f"Fout bij verwerking IVAREM PDF: {e}")
-    return pd.DataFrame()
+    return pd.DataFrame(), pd.DataFrame()
 
   if not wagon_volgorde:
-    return pd.DataFrame()
+    return pd.DataFrame(), pd.DataFrame()
 
-  rows = [
-      {
-          headers[0]: "Wagon",
-          headers[1]: idx,
-          headers[3]: w_nr,
-          headers[4]: round(wagon_netto_kg[w_nr] / 1000.0, 3),
-      }
-      for idx, w_nr in enumerate(wagon_volgorde, start=1)
-  ]
-  return pd.DataFrame(rows, columns=headers).fillna("")
+  wagon_rows = []
+  for idx, w_nr in enumerate(wagon_volgorde, start=1):
+    st_w = wagon_stats[w_nr]
+    wagon_rows.append({
+        "Volgorde": idx,
+        "Wagonnummer": w_nr,
+        "Aantal Containers": st_w["aantal_containers"],
+        "Containers": ", ".join(st_w["containers"]),
+        "Netto (kg)": st_w["netto_kg"],
+        "Netto (ton)": round(st_w["netto_kg"] / 1000.0, 3),
+    })
+
+  return pd.DataFrame(wagon_rows), pd.DataFrame(container_rows)
+
+
+def maak_ivarem_aparte_excel(
+    df_wagons: pd.DataFrame, df_containers: pd.DataFrame
+) -> BytesIO:
+  out = BytesIO()
+  with pd.ExcelWriter(out, engine="xlsxwriter") as writer:
+    df_wagons.to_excel(writer, index=False, sheet_name="Wagonlijst_IVAREM")
+    df_containers.to_excel(writer, index=False, sheet_name="Containers_IVAREM")
+
+    wb = writer.book
+    hdr_fmt = wb.add_format({
+        "bold": True,
+        "align": "center",
+        "valign": "vcenter",
+        "bg_color": "#D9E1F2",
+        "border": 1,
+    })
+    txt_fmt = wb.add_format({"num_format": "@", "align": "center"})
+    num_fmt = wb.add_format({"num_format": "0.000", "align": "right"})
+
+    for sheet_name, df_s in [
+        ("Wagonlijst_IVAREM", df_wagons),
+        ("Containers_IVAREM", df_containers),
+    ]:
+      ws = writer.sheets[sheet_name]
+      for c_idx, col_name in enumerate(df_s.columns):
+        ws.write(0, c_idx, col_name, hdr_fmt)
+        if col_name in ("Wagonnummer", "Container", "Bonnummer"):
+          ws.set_column(c_idx, c_idx, 20, txt_fmt)
+        elif "(ton)" in col_name:
+          ws.set_column(c_idx, c_idx, 15, num_fmt)
+        else:
+          ws.set_column(c_idx, c_idx, 18)
+
+  out.seek(0)
+  return out
 
 
 def maak_eigen_dfds_excel(
@@ -1531,8 +1597,9 @@ with col_main:
 
   if keuze_bron == "IVAREM":
     st.caption(
-        "💡 IVAREM weegbonnen: *Netto* (afvalgewicht in kg) wordt per"
-        " wagonnummer opgeteld en omgerekend naar ton voor *RTB Import*."
+        "💡 Apart IVAREM-formaat: levert zowel een wagonoverzicht als de"
+        " losse containerwegingen (`Weging 1`, `Weging 2`, `Netto`) in een"
+        " aparte Excel voor verdere RailCube-inrichting."
     )
 
   if keuze_bron == "DFDS (Volvo)":
@@ -1585,6 +1652,7 @@ st.markdown("---")
 
 if heeft_upload:
   df = pd.DataFrame()
+  df_ivarem_containers = pd.DataFrame()
   aantal_dfds_wagens = 0
   dfds_logo_stream = None
   n_spoor1 = 0
@@ -1606,7 +1674,7 @@ if heeft_upload:
   elif keuze_bron == "Train Charter (Eurosilo)":
     df = train_charter_pdf_naar_railcube(upped)
   elif keuze_bron == "IVAREM":
-    df = ivarem_pdf_naar_railcube(upped)
+    df, df_ivarem_containers = ivarem_pdf_naar_apart_formaat(upped)
   elif keuze_bron == "DFDS (Volvo)":
     (
         df,
@@ -1625,22 +1693,42 @@ if heeft_upload:
           f" Spoor 2: {n_spoor2}) met **{len(df)} regels**{logo_tag}"
           " klaargezet (VS = pastel oranje, VV = pastel groen)."
       )
+      st.write("### 📊 Voorbeeld van de Export (Klik in een cel om te bewerken)")
+      df_export = st.data_editor(
+          df, use_container_width=True, num_rows="dynamic"
+      )
+      output = maak_eigen_dfds_excel(
+          df_export, dfds_logo_stream, dfds_datum, dfds_afhaling
+      )
+      bestandsnaam = "DFDS_Volvo_RailCube_Import.xlsx"
+
+    elif keuze_bron == "IVAREM":
+      st.success(
+          f"✅ Succes! **{len(df)} wagons** met **{len(df_ivarem_containers)}"
+          " containerwegingen** klaargezet in het aparte IVAREM-formaat."
+      )
+      st.write("### 🚂 Wagonoverzicht IVAREM (Klik in een cel om te bewerken)")
+      df_wagons_export = st.data_editor(
+          df, use_container_width=True, num_rows="dynamic"
+      )
+      st.write(
+          "### 📦 Containerwegingen IVAREM (Klik in een cel om te bewerken)"
+      )
+      df_cont_export = st.data_editor(
+          df_ivarem_containers, use_container_width=True, num_rows="dynamic"
+      )
+      output = maak_ivarem_aparte_excel(df_wagons_export, df_cont_export)
+      bestandsnaam = "IVAREM_Aparte_Export.xlsx"
+
     else:
       st.success(
           f"✅ Succes! Er zijn **{len(df)} wagens** klaargezet voor import vanuit de"
           f" {keuze_bron} lijst."
       )
-
-    st.write("### 📊 Voorbeeld van de Export (Klik in een cel om te bewerken)")
-    df_export = st.data_editor(
-        df, use_container_width=True, num_rows="dynamic"
-    )
-
-    if keuze_bron == "DFDS (Volvo)":
-      output = maak_eigen_dfds_excel(
-          df_export, dfds_logo_stream, dfds_datum, dfds_afhaling
+      st.write("### 📊 Voorbeeld van de Export (Klik in een cel om te bewerken)")
+      df_export = st.data_editor(
+          df, use_container_width=True, num_rows="dynamic"
       )
-    else:
       output = BytesIO()
       with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
         df_export.to_excel(writer, index=False, sheet_name="Wagonlijst")
@@ -1661,12 +1749,11 @@ if heeft_upload:
             worksheet.set_column(col_num, col_num, 22, text_format)
           else:
             worksheet.set_column(col_num, col_num, 20)
+      bestandsnaam = f"{keuze_bron.replace(' ', '_').replace('(', '').replace(')', '')}_RailCube_Import.xlsx"
 
     col_btn1, col_btn2, col_btn3 = st.columns([1, 2, 1])
     with col_btn2:
       st.write("### 💾 Stap 3: Download")
-      bestandsnaam = f"{keuze_bron.replace(' ', '_').replace('(', '').replace(')', '')}_RailCube_Import.xlsx"
-
       st.download_button(
           label="📥 Download Excel voor RailCube",
           data=output.getvalue(),
