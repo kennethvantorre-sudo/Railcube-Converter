@@ -174,7 +174,7 @@ with st.sidebar:
   st.write("3. **Controleer** (en bewerk evt.) de tabel.")
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
-  st.caption("Operationele Tool v7.6 - Apart IVAREM formaat (Wagons & Containers)")
+  st.caption("Operationele Tool v7.7 - IVAREM in Volvo-containerstijl")
 
 headers = [
     "Type\nType\nType",
@@ -1167,24 +1167,24 @@ def train_charter_pdf_naar_railcube(pdf_file):
   return pd.DataFrame(rows, columns=headers).fillna("")
 
 
-def ivarem_pdf_naar_apart_formaat(pdf_file):
-  """Leest IVAREM weegbonnen uit en levert aparte tabellen per container én per wagon."""
-  container_rows = []
-  wagon_volgorde = []
-  wagon_stats = {}
+def ivarem_pdf_naar_volvo_stijl(pdf_file):
+  """Leest IVAREM weegbonnen uit en zet per wagon elke container op een eigen regel in Volvo-stijl."""
+  wagon_seq_map = {}
+  pos_per_wagon = {}
+  next_seq = 1
+  rows = []
 
   def _lees_kg(patroon, tekst):
     m = re.search(patroon, tekst, re.IGNORECASE)
     if not m:
-      return None
+      return 0
     s = m.group(1).replace("O", "0").replace("o", "0")
-    return int(s) if s.isdigit() else None
+    return int(s) if s.isdigit() else 0
 
   try:
     pdf_file.seek(0)
     reader = PyPDF2.PdfReader(pdf_file)
 
-    volg = 1
     for page in reader.pages:
       tekst = (page.extract_text() or "").replace("\xa0", " ").strip()
       if not tekst:
@@ -1200,6 +1200,15 @@ def ivarem_pdf_naar_apart_formaat(pdf_file):
       if len(wagon_nr) != 12:
         continue
 
+      if wagon_nr not in wagon_seq_map:
+        wagon_seq_map[wagon_nr] = next_seq
+        pos_per_wagon[wagon_nr] = 0
+        next_seq += 1
+
+      seq = wagon_seq_map[wagon_nr]
+      pos_per_wagon[wagon_nr] += 1
+      pos = pos_per_wagon[wagon_nr]
+
       m_bon = re.search(r"Bonnummer\s*:?\s*(\d+)", tekst, re.IGNORECASE)
       bon_nr = m_bon.group(1) if m_bon else ""
 
@@ -1211,95 +1220,165 @@ def ivarem_pdf_naar_apart_formaat(pdf_file):
 
       w1_kg = _lees_kg(r"\bWeging\s*[1l]\s*:?\s*([0-9O]+)\s*kg\b", tekst)
       w2_kg = _lees_kg(r"\bWeging\s*2\s*:?\s*([0-9O]+)\s*kg\b", tekst)
-      net_kg = _lees_kg(r"\bNetto\s*:?\s*([0-9O]+)\s*kg\b", tekst)
+      m_net = re.search(r"\bNetto\s*:?\s*([0-9O]+)\s*kg\b", tekst, re.IGNORECASE)
+      if m_net:
+        s_net = m_net.group(1).replace("O", "0").replace("o", "0")
+        net_kg = int(s_net) if s_net.isdigit() else max(0, w2_kg - w1_kg)
+      else:
+        net_kg = max(0, w2_kg - w1_kg)
 
-      if net_kg is None:
-        net_kg = (
-            max(0, (w2_kg or 0) - (w1_kg or 0))
-            if (w1_kg is not None and w2_kg is not None)
-            else 0
-        )
-
-      container_rows.append({
-          "Volgorde": volg,
-          "Wagonnummer": wagon_nr,
-          "Container": cont_nr,
-          "Bonnummer": bon_nr,
+      rows.append({
+          "Wagon Order": seq,
+          "Wagon Number": wagon_nr,
+          "Wagon Type": "Sgns",
+          "Container Pos": pos,
+          "Container Number": cont_nr,
+          "Ticket Number": bon_nr,
           "Product": product,
-          "Weging 1 (kg)": w1_kg if w1_kg is not None else 0,
-          "Weging 2 (kg)": w2_kg if w2_kg is not None else 0,
-          "Netto (kg)": net_kg,
-          "Netto (ton)": round(net_kg / 1000.0, 3),
+          "Weighing 1 (kg)": w1_kg,
+          "Weighing 2 (kg)": w2_kg,
+          "Net Weight (kg)": net_kg,
+          "Net Weight (t)": round(net_kg / 1000.0, 3),
+          "Status": "Full" if net_kg > 0 else "Empty",
+          "Origin": "IVAREM",
+          "Destination": "Eindhoutseheide (Laakdal)",
       })
-      volg += 1
-
-      if wagon_nr not in wagon_stats:
-        wagon_volgorde.append(wagon_nr)
-        wagon_stats[wagon_nr] = {
-            "aantal_containers": 0,
-            "containers": [],
-            "netto_kg": 0,
-        }
-      wagon_stats[wagon_nr]["aantal_containers"] += 1
-      if cont_nr:
-        wagon_stats[wagon_nr]["containers"].append(cont_nr)
-      wagon_stats[wagon_nr]["netto_kg"] += net_kg
 
   except Exception as e:
     st.error(f"Fout bij verwerking IVAREM PDF: {e}")
-    return pd.DataFrame(), pd.DataFrame()
+    return pd.DataFrame(), 0
 
-  if not wagon_volgorde:
-    return pd.DataFrame(), pd.DataFrame()
+  if not rows:
+    return pd.DataFrame(), 0
 
-  wagon_rows = []
-  for idx, w_nr in enumerate(wagon_volgorde, start=1):
-    st_w = wagon_stats[w_nr]
-    wagon_rows.append({
-        "Volgorde": idx,
-        "Wagonnummer": w_nr,
-        "Aantal Containers": st_w["aantal_containers"],
-        "Containers": ", ".join(st_w["containers"]),
-        "Netto (kg)": st_w["netto_kg"],
-        "Netto (ton)": round(st_w["netto_kg"] / 1000.0, 3),
-    })
-
-  return pd.DataFrame(wagon_rows), pd.DataFrame(container_rows)
+  return pd.DataFrame(rows), len(wagon_seq_map)
 
 
-def maak_ivarem_aparte_excel(
-    df_wagons: pd.DataFrame, df_containers: pd.DataFrame
-) -> BytesIO:
+def maak_ivarem_volvo_excel(df_ivarem: pd.DataFrame) -> BytesIO:
+  """Genereert een overzichtelijke IVAREM container-Excel in Volvo-stijl (zonder samengevoegde cellen)."""
+  wb = openpyxl.Workbook()
+  ws = wb.active
+  ws.title = "IVAREM_Containers"
+
+  navy = "003B5C"
+  fill_hdr = PatternFill(start_color=navy, end_color=navy, fill_type="solid")
+  fill_w1 = PatternFill(
+      start_color="FCE4D6", end_color="FCE4D6", fill_type="solid"
+  )
+  fill_w2 = PatternFill(
+      start_color="E2EFDA", end_color="E2EFDA", fill_type="solid"
+  )
+  fill_meta = PatternFill(
+      start_color="F2F5F8", end_color="F2F5F8", fill_type="solid"
+  )
+
+  font_title = Font(name="Calibri", size=13, bold=True, color=navy)
+  font_bold = Font(name="Calibri", size=11, bold=True, color="1F2937")
+  font_reg = Font(name="Calibri", size=11, bold=False, color="111827")
+  font_hdr = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+
+  thin_g = Side(style="thin", color="FFBFC7D1")
+  med_s = Side(style="medium", color="FF7B8794")
+  b_grid = Border(left=thin_g, right=thin_g, top=thin_g, bottom=thin_g)
+  b_end = Border(left=thin_g, right=thin_g, top=thin_g, bottom=med_s)
+
+  n_wagons = (
+      df_ivarem["Wagon Number"].nunique()
+      if "Wagon Number" in df_ivarem.columns
+      else 0
+  )
+  tot_net_kg = int(
+      pd.to_numeric(df_ivarem.get("Net Weight (kg)", 0), errors="coerce")
+      .fillna(0)
+      .sum()
+  )
+
+  ws["A1"] = "IVAREM — CONTAINER & WEGINGSLIJST"
+  ws["A1"].font = font_title
+  ws["A2"] = "Wagons:"
+  ws["A2"].font = font_bold
+  ws["A2"].fill = fill_meta
+  ws["B2"] = n_wagons
+  ws["B2"].font = font_bold
+
+  ws["A3"] = "Containers:"
+  ws["A3"].font = font_bold
+  ws["A3"].fill = fill_meta
+  ws["B3"] = len(df_ivarem)
+  ws["B3"].font = font_bold
+
+  ws["A4"] = "Totaal Netto (t):"
+  ws["A4"].font = font_bold
+  ws["A4"].fill = fill_meta
+  ws["B4"] = round(tot_net_kg / 1000.0, 3)
+  ws["B4"].font = font_bold
+  ws["B4"].number_format = "0.000"
+
+  hdr_row = 6
+  start_row = 7
+  cols = list(df_ivarem.columns)
+  int_cols = {
+      "Wagon Order",
+      "Container Pos",
+      "Weighing 1 (kg)",
+      "Weighing 2 (kg)",
+      "Net Weight (kg)",
+  }
+  float_cols = {"Net Weight (t)"}
+
+  ws.row_dimensions[hdr_row].height = 24
+  for c_idx, c_name in enumerate(cols, start=1):
+    cell = ws.cell(hdr_row, c_idx, c_name)
+    cell.font = font_hdr
+    cell.fill = fill_hdr
+    cell.alignment = Alignment(horizontal="center", vertical="center")
+    cell.border = b_grid
+
+  df_r = df_ivarem.reset_index(drop=True)
+  for idx, r_data in df_r.iterrows():
+    r_num = start_row + int(idx)
+    ws.row_dimensions[r_num].height = 20
+    w_ord = int(safe_float(r_data.get("Wagon Order", 1)))
+    r_fill = fill_w1 if (w_ord % 2 == 1) else fill_w2
+
+    curr_w = str(r_data.get("Wagon Number", "")).strip()
+    next_w = (
+        str(df_r.iloc[idx + 1].get("Wagon Number", "")).strip()
+        if idx + 1 < len(df_r)
+        else ""
+    )
+    r_border = b_end if curr_w != next_w else b_grid
+
+    for c_idx, c_name in enumerate(cols, start=1):
+      val = r_data.get(c_name, "")
+      if c_name in int_cols:
+        cell = ws.cell(r_num, c_idx, int(safe_float(val)))
+        cell.number_format = "#,##0" if "(kg)" in c_name else "0"
+        cell.alignment = Alignment(
+            horizontal="right" if "(kg)" in c_name else "center",
+            vertical="center",
+        )
+      elif c_name in float_cols:
+        cell = ws.cell(r_num, c_idx, round(safe_float(val), 3))
+        cell.number_format = "0.000"
+        cell.alignment = Alignment(horizontal="right", vertical="center")
+      else:
+        cell = ws.cell(
+            r_num, c_idx, "" if pd.isna(val) else str(val)
+        )
+        if c_name in {"Wagon Number", "Container Number", "Ticket Number"}:
+          cell.number_format = "@"
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+      cell.font = font_reg
+      cell.fill = r_fill
+      cell.border = r_border
+
+  for c_idx, c_name in enumerate(cols, start=1):
+    col_letter = openpyxl.utils.get_column_letter(c_idx)
+    ws.column_dimensions[col_letter].width = max(16, len(c_name) + 4)
+
   out = BytesIO()
-  with pd.ExcelWriter(out, engine="xlsxwriter") as writer:
-    df_wagons.to_excel(writer, index=False, sheet_name="Wagonlijst_IVAREM")
-    df_containers.to_excel(writer, index=False, sheet_name="Containers_IVAREM")
-
-    wb = writer.book
-    hdr_fmt = wb.add_format({
-        "bold": True,
-        "align": "center",
-        "valign": "vcenter",
-        "bg_color": "#D9E1F2",
-        "border": 1,
-    })
-    txt_fmt = wb.add_format({"num_format": "@", "align": "center"})
-    num_fmt = wb.add_format({"num_format": "0.000", "align": "right"})
-
-    for sheet_name, df_s in [
-        ("Wagonlijst_IVAREM", df_wagons),
-        ("Containers_IVAREM", df_containers),
-    ]:
-      ws = writer.sheets[sheet_name]
-      for c_idx, col_name in enumerate(df_s.columns):
-        ws.write(0, c_idx, col_name, hdr_fmt)
-        if col_name in ("Wagonnummer", "Container", "Bonnummer"):
-          ws.set_column(c_idx, c_idx, 20, txt_fmt)
-        elif "(ton)" in col_name:
-          ws.set_column(c_idx, c_idx, 15, num_fmt)
-        else:
-          ws.set_column(c_idx, c_idx, 18)
-
+  wb.save(out)
   out.seek(0)
   return out
 
@@ -1597,9 +1676,8 @@ with col_main:
 
   if keuze_bron == "IVAREM":
     st.caption(
-        "💡 Apart IVAREM-formaat: levert zowel een wagonoverzicht als de"
-        " losse containerwegingen (`Weging 1`, `Weging 2`, `Netto`) in een"
-        " aparte Excel voor verdere RailCube-inrichting."
+        "💡 IVAREM in Volvo-containerstijl: elke container op een wagon krijgt"
+        " een eigen regel met positie, wegingen en nettogewicht."
     )
 
   if keuze_bron == "DFDS (Volvo)":
@@ -1652,8 +1730,8 @@ st.markdown("---")
 
 if heeft_upload:
   df = pd.DataFrame()
-  df_ivarem_containers = pd.DataFrame()
   aantal_dfds_wagens = 0
+  aantal_ivarem_wagons = 0
   dfds_logo_stream = None
   n_spoor1 = 0
   n_spoor2 = 0
@@ -1674,7 +1752,7 @@ if heeft_upload:
   elif keuze_bron == "Train Charter (Eurosilo)":
     df = train_charter_pdf_naar_railcube(upped)
   elif keuze_bron == "IVAREM":
-    df, df_ivarem_containers = ivarem_pdf_naar_apart_formaat(upped)
+    df, aantal_ivarem_wagons = ivarem_pdf_naar_volvo_stijl(upped)
   elif keuze_bron == "DFDS (Volvo)":
     (
         df,
@@ -1704,21 +1782,15 @@ if heeft_upload:
 
     elif keuze_bron == "IVAREM":
       st.success(
-          f"✅ Succes! **{len(df)} wagons** met **{len(df_ivarem_containers)}"
-          " containerwegingen** klaargezet in het aparte IVAREM-formaat."
+          f"✅ Succes! **{aantal_ivarem_wagons} wagens** met **{len(df)}"
+          " containers** klaargezet in Volvo-containerstijl."
       )
-      st.write("### 🚂 Wagonoverzicht IVAREM (Klik in een cel om te bewerken)")
-      df_wagons_export = st.data_editor(
+      st.write("### 📊 Voorbeeld van de Export (Klik in een cel om te bewerken)")
+      df_export = st.data_editor(
           df, use_container_width=True, num_rows="dynamic"
       )
-      st.write(
-          "### 📦 Containerwegingen IVAREM (Klik in een cel om te bewerken)"
-      )
-      df_cont_export = st.data_editor(
-          df_ivarem_containers, use_container_width=True, num_rows="dynamic"
-      )
-      output = maak_ivarem_aparte_excel(df_wagons_export, df_cont_export)
-      bestandsnaam = "IVAREM_Aparte_Export.xlsx"
+      output = maak_ivarem_volvo_excel(df_export)
+      bestandsnaam = "IVAREM_Containers_Export.xlsx"
 
     else:
       st.success(
