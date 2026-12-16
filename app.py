@@ -9,39 +9,29 @@ from PIL import Image as PILImage
 import PyPDF2
 import streamlit as st
 
-# 🎨 1. PAGINA INSTELLINGEN
 st.set_page_config(
     page_title="Certus - PDF Import Tool", page_icon="🚂", layout="wide"
 )
 
 
-# --- 🛡️ UIC LUHN CHECKSUM VALIDATOR ---
 def is_geldig_uic_nummer(wagon_12cijfers: str) -> bool:
-  """Controleert of een 12-cijferig nummer voldoet aan het officiële UIC Luhn-controlecijfer."""
   if not wagon_12cijfers.isdigit() or len(wagon_12cijfers) != 12:
     return False
-
   digits = [int(d) for d in wagon_12cijfers]
   weights = [2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2]
-
-  total_sum = 0
-  for d, w in zip(digits[:11], weights):
-    prod = d * w
-    total_sum += (prod // 10) + (prod % 10)
-
+  total_sum = sum(
+      (d * w // 10) + (d * w % 10) for d, w in zip(digits[:11], weights)
+  )
   berekend_controlecijfer = (10 - (total_sum % 10)) % 10
   return berekend_controlecijfer == digits[11]
 
 
-# --- 🔢 HULPFUNCTIES GETALLEN, CONTAINERTYPES & LOGO ---
 def parse_eu_getal(val, is_duizendtal_punt: bool = False) -> float:
-  """Zet Europese getalnotaties (komma's, duizendtalpunten) veilig om naar float."""
   if pd.isna(val):
     return 0.0
   s = str(val).strip().replace(" ", "")
   if not s:
     return 0.0
-
   if "." in s and "," in s:
     s = s.replace(".", "").replace(",", ".")
   elif "," in s:
@@ -49,7 +39,6 @@ def parse_eu_getal(val, is_duizendtal_punt: bool = False) -> float:
   elif "." in s and is_duizendtal_punt:
     if re.match(r"^\d{1,3}(\.\d{3})+$", s):
       s = s.replace(".", "")
-
   try:
     return float(s)
   except ValueError:
@@ -57,13 +46,11 @@ def parse_eu_getal(val, is_duizendtal_punt: bool = False) -> float:
 
 
 def safe_float(val) -> float:
-  """Zet een waarde veilig om naar float zonder NaN-fouten."""
   num = pd.to_numeric(val, errors="coerce")
   return 0.0 if pd.isna(num) else float(num)
 
 
 def map_container_iso_type(cont_type_raw: str, cont_code_raw: str) -> str:
-  """Vertaalt DFDS containertype naar ISO-code (bv. 25G1 / 22G1 / 45G1)."""
   t_up = str(cont_type_raw).upper()
   c_up = str(cont_code_raw).strip().upper()
   if re.match(r"^[234][025][A-Z0-9]{2}$", c_up):
@@ -80,7 +67,6 @@ def map_container_iso_type(cont_type_raw: str, cont_code_raw: str) -> str:
 
 
 def extraheer_dfds_logo_uit_pdf(pdf_file):
-  """Extraheert het DFDS-logo bovenaan pagina 1 uit de ingescande DFDS PDF."""
   if not pdf_file:
     return None
   try:
@@ -125,7 +111,6 @@ def extraheer_dfds_logo_uit_pdf(pdf_file):
     return None
 
 
-# --- ✨ MAGISCHE START ANIMATIE ✨ ---
 def speel_certus_animatie():
   if "animatie_gespeeld" not in st.session_state:
     try:
@@ -155,12 +140,10 @@ def speel_certus_animatie():
                 animation: moveAndShrink 1.5s forwards;
                 animation-delay: 1.5s;
             }}
-            
             @keyframes fadeOut {{
                 0% {{ opacity: 1; }}
                 100% {{ opacity: 0; visibility: hidden; }}
             }}
-            
             @keyframes moveAndShrink {{
                 0% {{ transform: scale(1) translate(0, 0); opacity: 1; }}
                 100% {{ transform: scale(0.3) translate(-100vw, -100vh); opacity: 0; }}
@@ -177,9 +160,7 @@ def speel_certus_animatie():
 
 
 speel_certus_animatie()
-# ------------------------------------
 
-# 🎨 2. ZIJBALK (SIDEBAR)
 with st.sidebar:
   try:
     st.image("logo.png", width=180)
@@ -193,11 +174,8 @@ with st.sidebar:
   st.write("3. **Controleer** (en bewerk evt.) de tabel.")
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
-  st.caption(
-      "Operationele Tool v7.4 - RTB Import, DFDS, Train Charter & IVAREM"
-  )
+  st.caption("Operationele Tool v7.5 - Alle bronnen incl. IVAREM")
 
-# --- DE HERMES HEADERS (Centraal voor alle RTB Import motoren) ---
 headers = [
     "Type\nType\nType",
     "Volgorde van de wagens\nOrdre de wagons\nWagons Order",
@@ -237,82 +215,73 @@ headers = [
 ]
 
 
-# --- MOTOR 1: RTB CONVERTER ---
 def rtb_pdf_naar_railcube(pdf_file):
   wagons = []
   try:
     pdf_file.seek(0)
     reader = PyPDF2.PdfReader(pdf_file)
-    text = ""
-    for page in reader.pages:
-      text += page.extract_text() + "\n"
+    text = "".join((p.extract_text() or "") + "\n" for p in reader.pages)
 
-    lines = text.split("\n")
-    for line in lines:
+    for line in text.split("\n"):
       match = re.search(
           r"^\s*(\d+?)\s*(\d{2})\s*(\d{2})\s*(\d{4})\s*(\d{3}-\d)\s+([A-Za-z]+)\s+(.*)",
           line,
       )
-      if match:
-        pos = int(match.group(1))
-        w_nr = (
-            match.group(2)
-            + match.group(3)
-            + match.group(4)
-            + match.group(5).replace("-", "")
-        )
-        w_type = match.group(6)
-        rest_van_regel = match.group(7)
+      if not match:
+        continue
+      pos = int(match.group(1))
+      w_nr = (
+          match.group(2)
+          + match.group(3)
+          + match.group(4)
+          + match.group(5).replace("-", "")
+      )
+      w_type = match.group(6)
+      rest_van_regel = match.group(7)
 
-        if not is_geldig_uic_nummer(w_nr):
-          continue
+      if not is_geldig_uic_nummer(w_nr):
+        continue
 
-        un_match = re.search(r"UN\s*(\d{4})", line)
-        un_nr = un_match.group(1) if un_match else ""
+      un_match = re.search(r"UN\s*(\d{4})", line)
+      un_nr = un_match.group(1) if un_match else ""
 
-        nums = re.findall(r"\d+", rest_van_regel)
-        idx_lengte = -1
-        for i, n in enumerate(nums):
-          if float(n) >= 100:
-            idx_lengte = i
-            break
+      nums = re.findall(r"\d+", rest_van_regel)
+      idx_lengte = next(
+          (i for i, n in enumerate(nums) if float(n) >= 100), -1
+      )
+      if idx_lengte != -1 and len(nums) >= idx_lengte + 4:
+        lengte_dm = float(nums[idx_lengte])
+        tara_val = float(nums[idx_lengte + 1])
+        val2 = float(nums[idx_lengte + 2])
+        val3 = float(nums[idx_lengte + 3])
 
-        if idx_lengte != -1 and len(nums) >= idx_lengte + 4:
-          lengte_dm = float(nums[idx_lengte])
-          tara_val = float(nums[idx_lengte + 1])
-          val2 = float(nums[idx_lengte + 2])
-          val3 = float(nums[idx_lengte + 3])
+        if abs((tara_val + val2) - val3) <= 10:
+          tarra_kg, lading_kg, bruto_kg = tara_val, val2, val3
+          rem_p_kg = (
+              float(nums[idx_lengte + 4])
+              if len(nums) > idx_lengte + 4
+              else 0.0
+          )
+        else:
+          tarra_kg, bruto_kg = tara_val, val2
+          lading_kg = bruto_kg - tarra_kg
+          rem_p_kg = val3
 
-          if abs((tara_val + val2) - val3) <= 10:
-            tarra_kg = tara_val
-            lading_kg = val2
-            bruto_kg = val3
-            rem_p_kg = (
-                float(nums[idx_lengte + 4])
-                if len(nums) > idx_lengte + 4
-                else 0.0
-            )
-          else:
-            tarra_kg = tara_val
-            bruto_kg = val2
-            lading_kg = bruto_kg - tarra_kg
-            rem_p_kg = val3
+        assen_str = str(nums[idx_lengte - 1]) if idx_lengte > 0 else "4"
+        assen = int(assen_str[-1])
 
-          assen_str = str(nums[idx_lengte - 1]) if idx_lengte > 0 else "4"
-          assen = int(assen_str[-1])
-
-          wagons.append({
-              "Type": w_type,
-              "Volgorde": pos,
-              "Kenteken": w_nr,
-              "Netto": lading_kg / 1000.0,
-              "Tarra": tarra_kg / 1000.0,
-              "Bruto": bruto_kg / 1000.0,
-              "Lengte": lengte_dm / 10.0,
-              "Assen": assen,
-              "RemP": rem_p_kg / 1000.0,
-              "UN": un_nr,
-          })
+        wagons.append({
+            "Type": w_type,
+            "Volgorde": pos,
+            "Kenteken": w_nr,
+            "Netto": lading_kg / 1000.0,
+            "Tarra": tarra_kg / 1000.0,
+            "Bruto": bruto_kg / 1000.0,
+            "Lengte": lengte_dm / 10.0,
+            "Assen": assen,
+            "RemP": rem_p_kg / 1000.0,
+            "UN": un_nr,
+        })
   except Exception as e:
     st.error(f"Fout bij verwerking RTB: {e}")
     return pd.DataFrame()
@@ -320,24 +289,24 @@ def rtb_pdf_naar_railcube(pdf_file):
   if not wagons:
     return pd.DataFrame()
 
-  rows = []
-  for w in wagons:
-    rows.append({
-        headers[0]: w["Type"],
-        headers[1]: w["Volgorde"],
-        headers[3]: w["Kenteken"],
-        headers[4]: w["Netto"],
-        headers[5]: w["Tarra"],
-        headers[6]: w["Bruto"],
-        headers[7]: w["Lengte"],
-        headers[8]: w["Assen"],
-        headers[14]: w["RemP"],
-        headers[19]: w["UN"],
-    })
+  rows = [
+      {
+          headers[0]: w["Type"],
+          headers[1]: w["Volgorde"],
+          headers[3]: w["Kenteken"],
+          headers[4]: w["Netto"],
+          headers[5]: w["Tarra"],
+          headers[6]: w["Bruto"],
+          headers[7]: w["Lengte"],
+          headers[8]: w["Assen"],
+          headers[14]: w["RemP"],
+          headers[19]: w["UN"],
+      }
+      for w in wagons
+  ]
   return pd.DataFrame(rows, columns=headers).fillna("")
 
 
-# --- MOTOR 2: NIEUWE WAGONS CONVERTER (EXCEL VERSIE) ---
 def nieuwe_wagons_excel_naar_railcube(excel_file):
   try:
     excel_file.seek(0)
@@ -345,14 +314,12 @@ def nieuwe_wagons_excel_naar_railcube(excel_file):
     df_raw = xl.parse(sheet_name=xl.sheet_names[0], header=None)
 
     wagons = []
-    for idx, row in df_raw.iterrows():
+    for _, row in df_raw.iterrows():
       val_col_0 = str(row[0]).strip() if pd.notna(row[0]) else ""
       if val_col_0.isdigit() and pd.notna(row[1]):
         try:
           volgorde = int(val_col_0)
-          wagon_raw = str(row[1]).strip()
-          wagon_clean = "".join(filter(str.isdigit, wagon_raw))
-
+          wagon_clean = "".join(filter(str.isdigit, str(row[1]).strip()))
           if len(wagon_clean) != 12:
             continue
 
@@ -385,11 +352,8 @@ def nieuwe_wagons_excel_naar_railcube(excel_file):
           netto_ton = netto_q / 10.0
           bruto_ton = massa_tot_q / 10.0
           tarra_ton = bruto_ton - netto_ton
-
           if tarra_ton <= 0:
             tarra_ton = bruto_ton
-
-          lengte_m = lengte_dm / 10.0
 
           wagons.append({
               "Volgorde": volgorde,
@@ -397,7 +361,7 @@ def nieuwe_wagons_excel_naar_railcube(excel_file):
               "Netto": netto_ton,
               "Tarra": tarra_ton,
               "Bruto": bruto_ton,
-              "Lengte": lengte_m,
+              "Lengte": lengte_dm / 10.0,
               "Assen": 4,
               "RemP": frein_t,
               "RemHand": handrem_t,
@@ -409,37 +373,33 @@ def nieuwe_wagons_excel_naar_railcube(excel_file):
     if not wagons:
       return pd.DataFrame()
 
-    rows = []
-    for w in wagons:
-      rows.append({
-          headers[0]: w["Type"],
-          headers[1]: w["Volgorde"],
-          headers[3]: w["Kenteken"],
-          headers[4]: w["Netto"],
-          headers[5]: w["Tarra"],
-          headers[6]: w["Bruto"],
-          headers[7]: w["Lengte"],
-          headers[8]: w["Assen"],
-          headers[12]: w["RemP"],
-          headers[10]: w["RemHand"],
-      })
+    rows = [
+        {
+            headers[0]: w["Type"],
+            headers[1]: w["Volgorde"],
+            headers[3]: w["Kenteken"],
+            headers[4]: w["Netto"],
+            headers[5]: w["Tarra"],
+            headers[6]: w["Bruto"],
+            headers[7]: w["Lengte"],
+            headers[8]: w["Assen"],
+            headers[12]: w["RemP"],
+            headers[10]: w["RemHand"],
+        }
+        for w in wagons
+    ]
     return pd.DataFrame(rows, columns=headers).fillna("")
   except Exception as e:
     st.error(f"Fout bij verwerking Nieuwe Wagons Excel: {e}")
     return pd.DataFrame()
 
 
-# --- MOTOR 3: DOUGLAS CONVERTER ---
 def douglas_pdf_naar_railcube(pdf_file, un_code):
   wagons = []
   try:
     pdf_file.seek(0)
     reader = PyPDF2.PdfReader(pdf_file)
-    full_text = ""
-    for page in reader.pages:
-      page_txt = page.extract_text()
-      if page_txt:
-        full_text += page_txt + "\n"
+    full_text = "".join((p.extract_text() or "") + "\n" for p in reader.pages)
 
     if not un_code:
       if "JET" in full_text.upper() or "SAF" in full_text.upper():
@@ -473,13 +433,10 @@ def douglas_pdf_naar_railcube(pdf_file, un_code):
         wagon_match = re.search(
             r"(\d{2}\s*\d{2}\s*\d{4}\s*\d{3}[\s\-]\d)", line
         )
-
       if not wagon_match:
         continue
 
-      wagon_raw = wagon_match.group(1)
-      wagon_clean = re.sub(r"[\s\.\-]", "", wagon_raw)
-
+      wagon_clean = re.sub(r"[\s\.\-]", "", wagon_match.group(1))
       if len(wagon_clean) != 12 or not is_geldig_uic_nummer(wagon_clean):
         continue
 
@@ -492,20 +449,19 @@ def douglas_pdf_naar_railcube(pdf_file, un_code):
         for nm in num_matches:
           val_str = nm.replace(" ", "")
           if "." in val_str and "," in val_str:
-            val_str = val_str.replace(".", "").replace(",", ".")
-            val = float(val_str)
+            val = float(val_str.replace(".", "").replace(",", "."))
           elif "." in val_str:
             val = float(val_str)
             if val > 1000:
-              val = val / 1000.0
+              val /= 1000.0
           elif "," in val_str:
             val = float(val_str.replace(",", "."))
             if val > 1000:
-              val = val / 1000.0
+              val /= 1000.0
           else:
             val = float(val_str)
             if val > 1000:
-              val = val / 1000.0
+              val /= 1000.0
           parsed_numbers.append(val)
 
         if len(parsed_numbers) >= 2:
@@ -529,36 +485,33 @@ def douglas_pdf_naar_railcube(pdf_file, un_code):
   if not wagons:
     return pd.DataFrame()
 
-  rows = []
-  for w in wagons:
-    rows.append({
-        headers[0]: w["Type"],
-        headers[1]: w["Volgorde"],
-        headers[3]: w["Kenteken"],
-        headers[4]: w["Netto"],
-        headers[19]: w["UN"],
-    })
+  rows = [
+      {
+          headers[0]: w["Type"],
+          headers[1]: w["Volgorde"],
+          headers[3]: w["Kenteken"],
+          headers[4]: w["Netto"],
+          headers[19]: w["UN"],
+      }
+      for w in wagons
+  ]
   return pd.DataFrame(rows, columns=headers).fillna("")
 
 
-# --- MOTOR 4: STRABAG EXCEL CONVERTER ---
 def strabag_excel_naar_railcube(excel_file):
   try:
     excel_file.seek(0)
     xl = pd.ExcelFile(excel_file, engine="openpyxl")
-    target_sheet = None
-    for sheet in xl.sheet_names:
-      if "WAGENLISTE" in sheet.upper():
-        target_sheet = sheet
-        break
-
+    target_sheet = next(
+        (s for s in xl.sheet_names if "WAGENLISTE" in s.upper()), None
+    )
     if not target_sheet:
       st.error("❌ Kon het tabblad 'Wagenliste' niet vinden in de Excel!")
       return pd.DataFrame()
 
     df_raw = xl.parse(sheet_name=target_sheet, header=None)
     wagons = []
-    for idx, row in df_raw.iterrows():
+    for _, row in df_raw.iterrows():
       val_col_0 = str(row[0]).strip() if pd.notna(row[0]) else ""
       if val_col_0.isdigit() and pd.notna(row[1]):
         try:
@@ -568,7 +521,6 @@ def strabag_excel_naar_railcube(excel_file):
           d4 = str(row[4]).split(".")[0].strip().zfill(3)
           d5 = str(row[5]).split(".")[0].strip()
           wagon_nr = f"{d1}{d2}{d3}{d4}{d5}"
-
           if len(wagon_nr) != 12:
             continue
 
@@ -578,7 +530,6 @@ def strabag_excel_naar_railcube(excel_file):
               if pd.notna(row[7]) and str(row[7]).split(".")[0].isdigit()
               else 4
           )
-
           lengte = (
               float(str(row[9]).replace(",", ".").strip())
               if pd.notna(row[9])
@@ -622,47 +573,46 @@ def strabag_excel_naar_railcube(excel_file):
     if not wagons:
       return pd.DataFrame()
 
-    rows = []
-    for w in wagons:
-      rows.append({
-          headers[0]: w["Type"],
-          headers[1]: w["Volgorde"],
-          headers[3]: w["Kenteken"],
-          headers[4]: w["Netto"],
-          headers[5]: w["Tarra"],
-          headers[6]: w["Bruto"],
-          headers[7]: w["Lengte"],
-          headers[8]: w["Assen"],
-          headers[14]: w["RemP"],
-      })
+    rows = [
+        {
+            headers[0]: w["Type"],
+            headers[1]: w["Volgorde"],
+            headers[3]: w["Kenteken"],
+            headers[4]: w["Netto"],
+            headers[5]: w["Tarra"],
+            headers[6]: w["Bruto"],
+            headers[7]: w["Lengte"],
+            headers[8]: w["Assen"],
+            headers[14]: w["RemP"],
+        }
+        for w in wagons
+    ]
     return pd.DataFrame(rows, columns=headers).fillna("")
   except Exception as e:
     st.error(f"Fout bij verwerking Strabag Excel: {e}")
     return pd.DataFrame()
 
 
-# --- MOTOR 5: BURANDO EXCEL CONVERTER ---
 def burando_excel_naar_railcube(excel_file):
   try:
     excel_file.seek(0)
     xl = pd.ExcelFile(excel_file, engine="openpyxl")
-    target_sheet = None
-    for sheet in xl.sheet_names:
-      if "LAADLIJST" in sheet.upper() or "PETROL" in sheet.upper():
-        target_sheet = sheet
-        break
-    if not target_sheet:
-      target_sheet = xl.sheet_names[0]
-
+    target_sheet = next(
+        (
+            s
+            for s in xl.sheet_names
+            if "LAADLIJST" in s.upper() or "PETROL" in s.upper()
+        ),
+        xl.sheet_names[0],
+    )
     df_raw = xl.parse(sheet_name=target_sheet, header=None)
     wagons = []
-    for idx, row in df_raw.iterrows():
+    for _, row in df_raw.iterrows():
       val_col_0 = str(row[0]).strip() if pd.notna(row[0]) else ""
       if val_col_0.isdigit() and pd.notna(row[2]):
         try:
           volgorde = int(val_col_0)
-          wagon_raw = str(row[2]).strip()
-          wagon_clean = re.sub(r"[\s-]", "", wagon_raw)
+          wagon_clean = re.sub(r"[\s-]", "", str(row[2]).strip())
           if len(wagon_clean) != 12:
             continue
 
@@ -672,7 +622,6 @@ def burando_excel_naar_railcube(excel_file):
               else 0.0
           )
           tarra_ton = tarra_kg / 1000.0
-
           wagons.append({
               "Type": "Ketelwagen",
               "Volgorde": volgorde,
@@ -688,24 +637,24 @@ def burando_excel_naar_railcube(excel_file):
     if not wagons:
       return pd.DataFrame()
 
-    rows = []
-    for w in wagons:
-      rows.append({
-          headers[0]: w["Type"],
-          headers[1]: w["Volgorde"],
-          headers[3]: w["Kenteken"],
-          headers[4]: w["Netto"],
-          headers[5]: w["Tarra"],
-          headers[6]: w["Bruto"],
-          headers[8]: w["Assen"],
-      })
+    rows = [
+        {
+            headers[0]: w["Type"],
+            headers[1]: w["Volgorde"],
+            headers[3]: w["Kenteken"],
+            headers[4]: w["Netto"],
+            headers[5]: w["Tarra"],
+            headers[6]: w["Bruto"],
+            headers[8]: w["Assen"],
+        }
+        for w in wagons
+    ]
     return pd.DataFrame(rows, columns=headers).fillna("")
   except Exception as e:
     st.error(f"Fout bij verwerking Burando Excel: {e}")
     return pd.DataFrame()
 
 
-# --- MOTOR 6: LINEAS NON-HERMES CONVERTER (CSV / EXCEL) ---
 def lineas_non_hermes_naar_railcube(uploaded_file):
   try:
     uploaded_file.seek(0)
@@ -733,11 +682,10 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
     wagons = []
     waarschuwingen = []
 
-    for idx, row in df_raw.iterrows():
+    for _, row in df_raw.iterrows():
       col_0 = str(row[0]).strip() if len(row) > 0 and pd.notna(row[0]) else ""
       if not col_0.isdigit():
         continue
-
       col_3 = str(row[3]).strip() if len(row) > 3 and pd.notna(row[3]) else ""
       if col_0 == "1" and col_3 == "4a":
         continue
@@ -752,7 +700,7 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
           sci_val = int(round(float(wagon_raw.replace(",", "."))))
           wagon_clean = str(sci_val).zfill(12)
           waarschuwingen.append(
-              f"Rij {volgorde}: wagonnummer `{wagon_raw}` stond in Excel-notatie en is omgezet naar `{wagon_clean}`. Vul de laatste 6 cijfers indien nodig even aan in de tabel hieronder."
+              f"Rij {volgorde}: wagonnummer `{wagon_raw}` stond in Excel-notatie en is omgezet naar `{wagon_clean}`."
           )
         except ValueError:
           continue
@@ -792,17 +740,14 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
           if bruto_ton >= netto_ton and bruto_ton > 0
           else 0.0
       )
-
       rem_ton = (
           round(rem_val / 1000.0, 3) if rem_val >= 200 else round(rem_val, 3)
       )
-
       lengte_m = (
           parse_eu_getal(row[21], is_duizendtal_punt=False)
           if len(row) > 21
           else 0.0
       )
-
       assen_raw = (
           str(row[22]).split(".")[0].strip()
           if len(row) > 22 and pd.notna(row[22])
@@ -831,10 +776,8 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
       else:
         d4_val = ""
 
-      wagon_type = "Ketelwagen" if un_nr else "Wagon"
-
       wagons.append({
-          "Type": wagon_type,
+          "Type": "Ketelwagen" if un_nr else "Wagon",
           "Volgorde": volgorde,
           "Kenteken": wagon_clean,
           "Netto": netto_ton,
@@ -858,30 +801,30 @@ def lineas_non_hermes_naar_railcube(uploaded_file):
     if not wagons:
       return pd.DataFrame()
 
-    rows = []
-    for w in wagons:
-      rows.append({
-          headers[0]: w["Type"],
-          headers[1]: w["Volgorde"],
-          headers[3]: w["Kenteken"],
-          headers[4]: w["Netto"],
-          headers[5]: w["Tarra"],
-          headers[6]: w["Bruto"],
-          headers[7]: w["Lengte"],
-          headers[8]: w["Assen"],
-          headers[14]: w["RemP"],
-          headers[16]: w["Snelheid"],
-          headers[17]: w["C4"],
-          headers[18]: w["D4"],
-          headers[19]: w["UN"],
-      })
+    rows = [
+        {
+            headers[0]: w["Type"],
+            headers[1]: w["Volgorde"],
+            headers[3]: w["Kenteken"],
+            headers[4]: w["Netto"],
+            headers[5]: w["Tarra"],
+            headers[6]: w["Bruto"],
+            headers[7]: w["Lengte"],
+            headers[8]: w["Assen"],
+            headers[14]: w["RemP"],
+            headers[16]: w["Snelheid"],
+            headers[17]: w["C4"],
+            headers[18]: w["D4"],
+            headers[19]: w["UN"],
+        }
+        for w in wagons
+    ]
     return pd.DataFrame(rows, columns=headers).fillna("")
   except Exception as e:
     st.error(f"Fout bij verwerking Lineas Non-Hermes: {e}")
     return pd.DataFrame()
 
 
-# --- MOTOR 7: EIGEN DFDS (VOLVO) EXPORTLIJST (ONAFHANKELIJK VAN BESTANDSNAAM + VOL/LEEG) ---
 def _bepaal_dfds_groep(fname_up: str, df_in: pd.DataFrame) -> str:
   if re.search(r"\bVS\b", fname_up) or "VS" in fname_up:
     return "VS"
@@ -931,7 +874,6 @@ def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
     for f_obj in uploaded_files:
       fname = f_obj.name
       fname_up = fname.upper()
-
       if fname in gezien_bestanden:
         continue
       gezien_bestanden.add(fname)
@@ -970,7 +912,6 @@ def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
           .apply(lambda x: re.sub(r"\D", "", x.split(".")[0]))
       )
       df_c = df_c[df_c["Wagon Number"].str.len() == 12].copy()
-
       if df_c.empty:
         continue
 
@@ -1007,7 +948,6 @@ def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
 
     df_vs = samenvoegen_groep(vs_items)
     df_vv = samenvoegen_groep(vv_items)
-
     if df_vs.empty and df_vv.empty:
       return pd.DataFrame(), 0, dfds_logo_stream, 0, 0, gevonden_datum
 
@@ -1038,10 +978,11 @@ def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
     if not df_spoor2.empty:
       df_spoor2["Spoor"] = "Spoor 2"
 
-    if "Omgekeerde Afhaling" in afhaling_keuze:
-      df_combined = pd.concat([df_spoor2, df_spoor1], ignore_index=True)
-    else:
-      df_combined = pd.concat([df_spoor1, df_spoor2], ignore_index=True)
+    df_combined = (
+        pd.concat([df_spoor2, df_spoor1], ignore_index=True)
+        if "Omgekeerde Afhaling" in afhaling_keuze
+        else pd.concat([df_spoor1, df_spoor2], ignore_index=True)
+    )
 
     rows = []
     wagon_seq_map = {}
@@ -1128,7 +1069,6 @@ def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
       })
 
     df_dfds_out = pd.DataFrame(rows)
-
     unieke_wagons = list(wagon_seq_map.keys())
     ongeldige_uic = [w for w in unieke_wagons if not is_geldig_uic_nummer(w)]
     if ongeldige_uic:
@@ -1154,17 +1094,12 @@ def dfds_volvo_naar_eigen_lijst(uploaded_files, afhaling_keuze):
     return pd.DataFrame(), 0, None, 0, 0, ""
 
 
-# --- MOTOR 8: TRAIN CHARTER (EUROSILO) PDF -> STANDAARD RTB IMPORT EXCEL ---
 def train_charter_pdf_naar_railcube(pdf_file):
   wagons = []
   try:
     pdf_file.seek(0)
     reader = PyPDF2.PdfReader(pdf_file)
-    full_text = ""
-    for page in reader.pages:
-      page_txt = page.extract_text()
-      if page_txt:
-        full_text += page_txt + "\n"
+    full_text = "".join((p.extract_text() or "") + "\n" for p in reader.pages)
 
     volgorde = 1
     for line in full_text.splitlines():
@@ -1182,7 +1117,7 @@ def train_charter_pdf_naar_railcube(pdf_file):
       if not is_geldig_uic_nummer(w_nr):
         st.warning(
             f"⚠️ Rij {volgorde}: wagonnummer `{w_nr}` wijkt af van de UIC"
-            " Luhn-controle en is overgeslagen; controleer dit in de PDF."
+            " Luhn-controle en is overgeslagen."
         )
         volgorde += 1
         continue
@@ -1190,9 +1125,7 @@ def train_charter_pdf_naar_railcube(pdf_file):
       nums = [float(x) for x in re.findall(r"\b\d+(?:[.,]\d+)?\b", rest)]
       if len(nums) >= 5:
         lengte_m = nums[0] + (nums[1] / 10.0)
-        tarra_t = nums[2]
-        netto_t = nums[3]
-        bruto_t = nums[4]
+        tarra_t, netto_t, bruto_t = nums[2], nums[3], nums[4]
         rem_p_t = (
             nums[8] if len(nums) > 8 else (nums[6] if len(nums) > 6 else 0.0)
         )
@@ -1217,149 +1150,92 @@ def train_charter_pdf_naar_railcube(pdf_file):
   if not wagons:
     return pd.DataFrame()
 
-  rows = []
-  for w in wagons:
-    rows.append({
-        headers[0]: w["Type"],
-        headers[1]: w["Volgorde"],
-        headers[3]: w["Kenteken"],
-        headers[4]: w["Netto"],
-        headers[5]: w["Tarra"],
-        headers[6]: w["Bruto"],
-        headers[7]: w["Lengte"],
-        headers[8]: w["Assen"],
-        headers[14]: w["RemP"],
-    })
+  rows = [
+      {
+          headers[0]: w["Type"],
+          headers[1]: w["Volgorde"],
+          headers[3]: w["Kenteken"],
+          headers[4]: w["Netto"],
+          headers[5]: w["Tarra"],
+          headers[6]: w["Bruto"],
+          headers[7]: w["Lengte"],
+          headers[8]: w["Assen"],
+          headers[14]: w["RemP"],
+      }
+      for w in wagons
+  ]
   return pd.DataFrame(rows, columns=headers).fillna("")
 
 
-# --- MOTOR 9: IVAREM WEEGBONNEN PDF -> STANDAARD RTB IMPORT EXCEL ---
-def _ocr_ivarem_page_fallback(pdf_bytes: bytes, page_index: int) -> str:
-  """Fallback OCR voor ingescande IVAREM weegbonpagina's indien PyPDF2 weinig tekst vindt."""
-  try:
-    import pypdfium2
-    import pytesseract
-
-    doc = pypdfium2.PdfDocument(pdf_bytes)
-    bmp = doc[page_index].render(scale=2.5)
-    img = bmp.to_pil()
-    return pytesseract.image_to_string(img, lang="nld+eng") or ""
-  except Exception:
-    return ""
-
-
 def ivarem_pdf_naar_railcube(pdf_file):
-  """Leest IVAREM weegbonnen (Weging 1 = vrachtwagen+lege container, Weging 2 = vrachtwagen+container, Netto = afvalgewicht) en telt per wagon op in ton."""
+  """Leest IVAREM weegbonnen uit de PDF en telt Netto (in kg -> ton) op per wagonnummer."""
+  wagon_volgorde = []
+  wagon_netto_kg = {}
+
   try:
     pdf_file.seek(0)
-    pdf_bytes = pdf_file.read()
-    reader = PyPDF2.PdfReader(BytesIO(pdf_bytes))
+    reader = PyPDF2.PdfReader(pdf_file)
 
-    wagon_order = []
-    wagon_netto_kg = {}
-    wagon_w2_kg = {}
-    wagon_bons = {}
-    waarschuwingen = []
-
-    for p_idx, page in enumerate(reader.pages):
-      txt = page.extract_text() or ""
-      if (
-          "WEEGING" not in txt.upper()
-          and "VOERTUIGNR" not in txt.upper()
-          and "NETTO" not in txt.upper()
-      ):
-        txt = _ocr_ivarem_page_fallback(pdf_bytes, p_idx)
-
-      txt_clean = txt.replace("\xa0", " ").replace("–", "-").replace("—", "-")
-      txt_up = txt_clean.upper()
-
-      if not any(
-          k in txt_up for k in ["WEEGING", "VOERTUIGNR", "BONNUMMER", "NETTO"]
-      ):
+    for page in reader.pages:
+      tekst = (page.extract_text() or "").replace("\xa0", " ").strip()
+      if not tekst:
         continue
 
-      m_voertuig = re.search(
-          r"(?:VOERTUIG\s*NR\.?|WAGON\s*NR\.?|WAGEN\s*NR\.?)\s*:?\s*([0-9\s\.\-]{12,18})",
-          txt_up,
+      m_wagon = re.search(
+          r"Voertuignr\s*:?\s*(\d{12})", tekst, re.IGNORECASE
       )
-      w_nr = ""
-      if m_voertuig:
-        cand = re.sub(r"\D", "", m_voertuig.group(1))
-        if len(cand) >= 12:
-          w_nr = cand[:12]
-      if not w_nr:
-        all_12 = re.findall(r"(?<!\d)(\d{12})(?!\d)", re.sub(r"\s+", "", txt_up))
-        if all_12:
-          w_nr = all_12[0]
+      if m_wagon:
+        wagon_nr = m_wagon.group(1)
+      else:
+        alle_12 = re.findall(r"(?<!\d)(\d{12})(?!\d)", tekst)
+        wagon_nr = alle_12[0] if alle_12 else ""
 
-      if len(w_nr) != 12:
+      if len(wagon_nr) != 12:
         continue
 
-      if not is_geldig_uic_nummer(w_nr):
-        waarschuwingen.append(
-            f"Pagina {p_idx + 1}: wagonnummer `{w_nr}` wijkt af van de UIC Luhn-controle."
+      netto_kg = 0
+      m_netto = re.search(
+          r"\bNetto\s*:?\s*([0-9O]+)\s*kg\b", tekst, re.IGNORECASE
+      )
+      if m_netto:
+        s_net = m_netto.group(1).replace("O", "0").replace("o", "0")
+        if s_net.isdigit():
+          netto_kg = int(s_net)
+      else:
+        m_w1 = re.search(
+            r"\bWeging\s*[1l]\s*:?\s*([0-9O]+)\s*kg\b", tekst, re.IGNORECASE
         )
+        m_w2 = re.search(
+            r"\bWeging\s*2\s*:?\s*([0-9O]+)\s*kg\b", tekst, re.IGNORECASE
+        )
+        if m_w1 and m_w2:
+          s1 = m_w1.group(1).replace("O", "0").replace("o", "0")
+          s2 = m_w2.group(1).replace("O", "0").replace("o", "0")
+          if s1.isdigit() and s2.isdigit():
+            netto_kg = max(0, int(s2) - int(s1))
 
-      m_bon = re.search(r"BONNUMMER\s*:?\s*(\d+)", txt_up)
-      bon_nr = m_bon.group(1) if m_bon else f"P{p_idx + 1}"
+      if wagon_nr not in wagon_netto_kg:
+        wagon_volgorde.append(wagon_nr)
+        wagon_netto_kg[wagon_nr] = 0
+      wagon_netto_kg[wagon_nr] += netto_kg
 
-      m_cont = re.search(r"CONTAINER\s*:?\s*([A-Z0-9\-]+)", txt_up)
-      cont_nr = m_cont.group(1) if m_cont else ""
-
-      m_w1 = re.search(r"WEGING\s*[1L]\s*:?\s*([0-9O]+)\s*KG", txt_up)
-      m_w2 = re.search(r"WEGING\s*2\s*:?\s*([0-9O]+)\s*KG", txt_up)
-      m_net = re.search(r"NETTO\s*:?\s*([0-9O]+)\s*KG", txt_up)
-
-      def _parse_kg_token(tok):
-        if not tok:
-          return None
-        s = tok.replace("O", "0")
-        return int(s) if s.isdigit() else None
-
-      w1_kg = _parse_kg_token(m_w1.group(1)) if m_w1 else None
-      w2_kg = _parse_kg_token(m_w2.group(1)) if m_w2 else None
-      net_kg = _parse_kg_token(m_net.group(1)) if m_net else None
-
-      if net_kg is None:
-        if w1_kg is not None and w2_kg is not None:
-          net_kg = max(0, w2_kg - w1_kg)
-        else:
-          net_kg = 0
-
-      if w_nr not in wagon_order:
-        wagon_order.append(w_nr)
-        wagon_netto_kg[w_nr] = 0
-        wagon_w2_kg[w_nr] = 0
-        wagon_bons[w_nr] = []
-
-      wagon_netto_kg[w_nr] += int(net_kg)
-      if w2_kg is not None:
-        wagon_w2_kg[w_nr] += int(w2_kg)
-      wagon_bons[w_nr].append(f"{cont_nr or bon_nr}({net_kg}kg)")
-
-    if waarschuwingen:
-      st.warning(
-          "⚠️ **Aandachtspunt bij IVAREM wagonnummers:**\n\n"
-          + "\n".join(f"- {w}" for w in waarschuwingen)
-      )
-
-    if not wagon_order:
-      return pd.DataFrame()
-
-    rows = []
-    for idx_w, w_nr in enumerate(wagon_order, start=1):
-      net_ton = round(wagon_netto_kg[w_nr] / 1000.0, 3)
-      rows.append({
-          headers[0]: "Wagon",
-          headers[1]: idx_w,
-          headers[3]: w_nr,
-          headers[4]: net_ton,
-      })
-
-    return pd.DataFrame(rows, columns=headers).fillna("")
   except Exception as e:
-    st.error(f"Fout bij verwerking IVAREM weegbonnen: {e}")
+    st.error(f"Fout bij verwerking IVAREM PDF: {e}")
     return pd.DataFrame()
+
+  if not wagon_volgorde:
+    return pd.DataFrame()
+
+  rows = [
+      {
+          headers[0]: "Wagon",
+          headers[1]: idx,
+          headers[3]: w_nr,
+          headers[4]: round(wagon_netto_kg[w_nr] / 1000.0, 3),
+      }
+      for idx, w_nr in enumerate(wagon_volgorde, start=1)
+  ]
+  return pd.DataFrame(rows, columns=headers).fillna("")
 
 
 def maak_eigen_dfds_excel(
@@ -1368,7 +1244,6 @@ def maak_eigen_dfds_excel(
     datum_str: str = "",
     afhaling_keuze: str = "",
 ) -> BytesIO:
-  """Genereert de gestijlde DFDS Volvo Excel zonder samengevoegde cellen of filters (100% RailCube-compatibel)."""
   wb = openpyxl.Workbook()
   ws = wb.active
   ws.title = "DFDS_Volvo"
@@ -1618,7 +1493,6 @@ def maak_eigen_dfds_excel(
   return out_stream
 
 
-# 🎨 3. HOOFDSCHERM INRICHTING
 col_spacer1, col_main, col_spacer2 = st.columns([1, 2, 1])
 
 with col_main:
@@ -1657,10 +1531,8 @@ with col_main:
 
   if keuze_bron == "IVAREM":
     st.caption(
-        "💡 IVAREM weegbonnen: *Weging 1* = vrachtwagen + lege container,"
-        " *Weging 2* = vrachtwagen + container, *Netto* = afvalgewicht."
-        " De tool telt het nettogewicht per wagon op en zet dit in ton voor"
-        " *RTB Import*."
+        "💡 IVAREM weegbonnen: *Netto* (afvalgewicht in kg) wordt per"
+        " wagonnummer opgeteld en omgerekend naar ton voor *RTB Import*."
     )
 
   if keuze_bron == "DFDS (Volvo)":
@@ -1690,12 +1562,11 @@ with col_main:
       file_type = ["pdf"]
       bestands_label = "PDF"
 
-    label_text = f"Sleep de {keuze_bron} {bestands_label} in dit vak"
-
     st.write(f"### 📂 Stap 2: Upload de {keuze_bron} {bestands_label}")
-    upped = st.file_uploader(label_text, type=file_type)
+    upped = st.file_uploader(
+        f"Sleep de {keuze_bron} {bestands_label} in dit vak", type=file_type
+    )
 
-# 🎨 4. SFEERBEELD
 heeft_upload = bool(upped or upped_dfds_files)
 if not heeft_upload:
   st.markdown("---")
@@ -1712,7 +1583,6 @@ if not heeft_upload:
 
 st.markdown("---")
 
-# 🎨 5. VERWERKING & DOWNLOAD
 if heeft_upload:
   df = pd.DataFrame()
   aantal_dfds_wagens = 0
