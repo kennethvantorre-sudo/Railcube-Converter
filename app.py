@@ -174,7 +174,7 @@ with st.sidebar:
   st.write("3. **Controleer** (en bewerk evt.) de tabel.")
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
-  st.caption("Operationele Tool v7.7 - IVAREM in Volvo-containerstijl")
+  st.caption("Operationele Tool v7.9 - Douglas (17+ wagens) & IVAREM")
 
 headers = [
     "Type\nType\nType",
@@ -426,17 +426,40 @@ def douglas_pdf_naar_railcube(pdf_file, un_code):
       ):
         continue
 
-      wagon_match = re.search(
-          r"\b(3\d\s*\d{2}\s*\d{4}\s*\d{3}[\s\-]\d)\b", line
+      # Herken Douglas-wagenregels ongeacht de spatie-indeling van het 12-cijferige wagonnummer
+      m_row = re.match(
+          r"^\s*\d+\s+\d+\s+\d+\s+(.+?)\s+([CD])\s+([\d,]+)\s+([\d.,]+)\s+([\d.,]+)\s+([\d.,]+)\s*$",
+          line,
       )
-      if not wagon_match:
-        wagon_match = re.search(
-            r"(\d{2}\s*\d{2}\s*\d{4}\s*\d{3}[\s\-]\d)", line
-        )
+      if m_row:
+        wagon_clean = re.sub(r"\D", "", m_row.group(1))
+        if len(wagon_clean) != 12 or not is_geldig_uic_nummer(wagon_clean):
+          continue
+
+        mass_vac_str = m_row.group(4).replace(" ", "")
+        if "." in mass_vac_str and "," in mass_vac_str:
+          loaded_tonnes = float(mass_vac_str.replace(".", "").replace(",", "."))
+        else:
+          loaded_tonnes = float(mass_vac_str.replace(",", "."))
+        if loaded_tonnes > 1000:
+          loaded_tonnes /= 1000.0
+
+        wagons.append({
+            "Type": "Ketelwagen",
+            "Volgorde": volgorde,
+            "Kenteken": wagon_clean,
+            "Netto": round(loaded_tonnes, 3),
+            "UN": un_code,
+        })
+        volgorde += 1
+        continue
+
+      # Fallback voor eventuele andere regelopmaak met 12-cijferig wagonnummer
+      wagon_match = re.search(r"(\d[\d\s\.\-]{10,16}\d)", line)
       if not wagon_match:
         continue
 
-      wagon_clean = re.sub(r"[\s\.\-]", "", wagon_match.group(1))
+      wagon_clean = re.sub(r"\D", "", wagon_match.group(1))
       if len(wagon_clean) != 12 or not is_geldig_uic_nummer(wagon_clean):
         continue
 
@@ -1227,10 +1250,13 @@ def ivarem_pdf_naar_volvo_stijl(pdf_file):
       else:
         net_kg = max(0, w2_kg - w1_kg)
 
+      wagon_heeft_container = bool(cont_nr) or (w2_kg > 0) or (w1_kg > 0)
+
       rows.append({
           "Wagon Order": seq,
           "Wagon Number": wagon_nr,
           "Wagon Type": "Sgns",
+          "Wagon Status": "Loaded" if wagon_heeft_container else "Empty",
           "Container Pos": pos,
           "Container Number": cont_nr,
           "Ticket Number": bon_nr,
@@ -1239,7 +1265,7 @@ def ivarem_pdf_naar_volvo_stijl(pdf_file):
           "Weighing 2 (kg)": w2_kg,
           "Net Weight (kg)": net_kg,
           "Net Weight (t)": round(net_kg / 1000.0, 3),
-          "Status": "Full" if net_kg > 0 else "Empty",
+          "Container Status": "Full" if net_kg > 0 else "Empty",
           "Origin": "IVAREM",
           "Destination": "Eindhoutseheide (Laakdal)",
       })
@@ -1677,7 +1703,8 @@ with col_main:
   if keuze_bron == "IVAREM":
     st.caption(
         "💡 IVAREM in Volvo-containerstijl: elke container op een wagon krijgt"
-        " een eigen regel met positie, wegingen en nettogewicht."
+        " een eigen regel; *Wagon Status* blijft *Loaded* bij aanwezige"
+        " containers en *Container Status* toont *Full* of *Empty*."
     )
 
   if keuze_bron == "DFDS (Volvo)":
