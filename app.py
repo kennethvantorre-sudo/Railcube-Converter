@@ -174,7 +174,7 @@ with st.sidebar:
   st.write("3. **Controleer** (en bewerk evt.) de tabel.")
   st.write("4. **Download** de Excel voor RailCube.")
   st.markdown("---")
-  st.caption("Operationele Tool v7.9 - Douglas (17+ wagens) & IVAREM")
+  st.caption("Operationele Tool v7.10 - Train Charter (3+ wagons) & IVAREM")
 
 headers = [
     "Type\nType\nType",
@@ -1127,7 +1127,7 @@ def train_charter_pdf_naar_railcube(pdf_file):
     volgorde = 1
     for line in full_text.splitlines():
       m = re.match(
-          r"^\s*([569])\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(.*)$",
+          r"^\s*(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(\d)\s+(.*)$",
           line,
       )
       if not m:
@@ -1145,13 +1145,14 @@ def train_charter_pdf_naar_railcube(pdf_file):
         volgorde += 1
         continue
 
-      nums = [float(x) for x in re.findall(r"\b\d+(?:[.,]\d+)?\b", rest)]
+      nums = [
+          float(x.replace(",", "."))
+          for x in re.findall(r"\b\d+(?:[.,]\d+)?\b", rest)
+      ]
       if len(nums) >= 5:
         lengte_m = nums[0] + (nums[1] / 10.0)
         tarra_t, netto_t, bruto_t = nums[2], nums[3], nums[4]
-        rem_p_t = (
-            nums[8] if len(nums) > 8 else (nums[6] if len(nums) > 6 else 0.0)
-        )
+        rem_p_t = nums[5] if len(nums) > 5 else 0.0
 
         wagons.append({
             "Type": "Wagon",
